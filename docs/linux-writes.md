@@ -60,6 +60,12 @@ field changes between the two calls, gram stops and leaves both words in place.
 Qt text widgets also use `SetTextContents`. Whether that keeps their formatting
 has not been checked.
 
+In Gecko, a focused multiline editor can expose its text in a child with
+neither the single-line nor the multiline flag. Gram can write across line
+feeds in that child only when the replacement keeps the same line count
+and blank lines within the replaced span. This lets one Undo restore both
+paragraphs after Fix. Separate child blocks still expose only the active block.
+
 ## The app's own undo in Qt
 
 This is the app's `Ctrl+Z`, after gram's undo window has closed or where gram

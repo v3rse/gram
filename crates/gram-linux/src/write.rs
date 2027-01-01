@@ -20,7 +20,8 @@
 use std::ops::Range;
 
 use gram_core::platform::{
-    GuardedReplace, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome, TextSnapshot,
+    GuardedReplace, LINE_BREAKS, PlatformError, PlatformResult, ReplaceGuard, ReplaceOutcome,
+    TextSnapshot,
 };
 
 /// What a toolkit counts when AT-SPI talks about offsets.
@@ -58,11 +59,40 @@ impl TextOffsets {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LineMode {
+    Single,
+    Multi,
+    Preserve,
+}
+
+impl LineMode {
+    fn accepts(self, original: &str, replacement: &str) -> bool {
+        match self {
+            Self::Multi => true,
+            Self::Preserve if original.contains('\n') => {
+                // A collapsed batch includes the unchanged gaps between edits.
+                // Only breaks inside this span can justify breaks in its replacement.
+                let blank = |line: &str| line.trim().is_empty();
+                !replacement.contains('\r')
+                    && original
+                        .matches(LINE_BREAKS)
+                        .eq(replacement.matches(LINE_BREAKS))
+                    && original
+                        .split(LINE_BREAKS)
+                        .map(blank)
+                        .eq(replacement.split(LINE_BREAKS).map(blank))
+            }
+            Self::Single | Self::Preserve => !replacement.contains(['\n', '\r']),
+        }
+    }
+}
+
 /// One focused, editable text field as the write path sees it. Offsets are in
 /// the toolkit's units ([`TextOffsets`]).
 pub(crate) trait GuardedField {
     fn offsets(&self) -> TextOffsets;
-    fn multiline(&self) -> bool;
+    fn line_mode(&self) -> LineMode;
     /// Fails with `Changed` or `AccessDenied` unless focus is still on the field.
     async fn verify(&self) -> PlatformResult<()>;
     async fn snapshot(&self) -> PlatformResult<TextSnapshot>;
@@ -190,7 +220,7 @@ async fn write_range(
     }
     let text = &expected.text;
     let original = text.get(range.clone()).ok_or(PlatformError::InvalidRange)?;
-    if !field.multiline() && replacement.contains(['\n', '\r']) {
+    if !field.line_mode().accepts(original, replacement) {
         return Err(PlatformError::InvalidRange);
     }
     let current = field.snapshot().await?;
@@ -481,7 +511,7 @@ mod tests {
     struct Fake {
         state: RefCell<State>,
         offsets: TextOffsets,
-        multiline: bool,
+        line_mode: LineMode,
         in_place: bool,
     }
 
@@ -494,8 +524,19 @@ mod tests {
                     ..State::default()
                 }),
                 offsets,
-                multiline,
+                line_mode: if multiline {
+                    LineMode::Multi
+                } else {
+                    LineMode::Single
+                },
                 in_place: false,
+            }
+        }
+
+        fn gecko(text: &str) -> Self {
+            Self {
+                line_mode: LineMode::Preserve,
+                ..Self::new(text, TextOffsets::Utf16, false)
             }
         }
 
@@ -538,8 +579,8 @@ mod tests {
             self.offsets
         }
 
-        fn multiline(&self) -> bool {
-            self.multiline
+        fn line_mode(&self) -> LineMode {
+            self.line_mode
         }
 
         async fn verify(&self) -> PlatformResult<()> {
@@ -743,6 +784,80 @@ mod tests {
         assert_eq!(field.text(), "The lantern lit the path.");
         assert_eq!(field.calls(), ["snapshot", "set_text", "set_caret"]);
         assert_eq!(field.state.borrow().caret, 12);
+    }
+
+    #[tokio::test]
+    async fn gecko_batch_undo_restores_both_paragraphs_and_the_end_caret_in_one_write() {
+        let text = "I can receive it.\n\nI will receive it.";
+        let field = Fake::gecko(text);
+        field.selected(37, None);
+        let edits = [
+            Correction::new(6..13, "recieve"),
+            Correction::new(26..33, "recieve"),
+        ];
+        let expected = field.snapshot_now();
+        let outcome = replace_batch(&field, &expected, ReplaceGuard::TextOnly, &edits).await;
+
+        assert_eq!(outcome, Ok(ReplaceOutcome::complete(2)));
+        assert_eq!(field.text(), "I can recieve it.\n\nI will recieve it.");
+        assert_eq!(field.calls(), ["snapshot", "set_text", "set_caret"]);
+        assert_eq!(field.state.borrow().caret, 37);
+        assert_eq!(field.state.borrow().selection, None);
+    }
+
+    #[tokio::test]
+    async fn gecko_batch_undo_maps_utf16_caret_across_changes_in_length() {
+        let text = "😀 their dog\n\nthe cat";
+        let field = Fake::gecko(text);
+        field.selected(21, None);
+        let edits = [
+            Correction::new(word(text, "their"), "teh"),
+            Correction::new(word(text, "the cat"), "teh cats"),
+        ];
+        let expected = field.snapshot_now();
+        let outcome = replace_batch(&field, &expected, ReplaceGuard::TextOnly, &edits).await;
+
+        assert_eq!(outcome, Ok(ReplaceOutcome::complete(2)));
+        assert_eq!(field.text(), "😀 teh dog\n\nteh cats");
+        assert_eq!(field.state.borrow().caret, 20);
+    }
+
+    #[tokio::test]
+    async fn gecko_batch_undo_still_checks_focus_and_text_before_writing() {
+        let text = "one\n\ntwo";
+        for lose_focus in [true, false] {
+            let field = Fake::gecko(text);
+            let expected = field.snapshot_now();
+            if lose_focus {
+                field.state.borrow_mut().focused = false;
+            } else {
+                field.state.borrow_mut().text.push('!');
+            }
+            let edits = [Correction::new(0..3, "One"), Correction::new(5..8, "Two")];
+            let outcome = replace_batch(&field, &expected, ReplaceGuard::TextOnly, &edits).await;
+
+            assert_eq!(outcome, Err(PlatformError::Changed));
+            assert_eq!(field.calls(), ["snapshot"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn gecko_child_cannot_borrow_breaks_or_change_the_blank_line() {
+        let text = "one\n\ntwo";
+        for (range, replacement) in [
+            (0..3, "One\ntwo"),
+            (0..8, "One two"),
+            (0..8, "One\n\n\ntwo"),
+            (0..8, "One\ntwo\n"),
+            (0..8, "One\nnew\ntwo"),
+            (0..8, "One\r\n\ntwo"),
+            (0..8, "One\n\nt\u{2028}wo"),
+        ] {
+            let field = Fake::gecko(text);
+            let result = replace_range(&field, &field.snapshot_now(), range, replacement).await;
+            assert_eq!(result, Err(PlatformError::InvalidRange));
+            assert!(field.calls().is_empty());
+        }
     }
 
     #[tokio::test]

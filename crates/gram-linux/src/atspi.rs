@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use crate::write::TextOffsets;
+use crate::write::{LineMode, TextOffsets};
 use atspi_proxies::{
     Interface, InterfaceSet,
     accessible::AccessibleProxy,
@@ -12,7 +12,8 @@ use atspi_proxies::{
     bus::BusProxy,
     collection::CollectionProxy,
     common::{
-        CoordType, MatchType, ObjectMatchRule, Role, SortOrder, State, object_ref::ObjectRefOwned,
+        CoordType, MatchType, ObjectMatchRule, Role, SortOrder, State, StateSet,
+        object_ref::ObjectRefOwned,
     },
     component::ComponentProxy,
     editable_text::EditableTextProxy,
@@ -99,9 +100,27 @@ enum Toolkit {
     Other,
 }
 
+// Gecko can expose the text on an unmarked child of a multiline editor.
+// Keep only the breaks already present in that child.
+fn child_line_mode(toolkit: Toolkit, child: StateSet, owner: Option<StateSet>) -> LineMode {
+    if toolkit == Toolkit::Gecko
+        && !child.contains(State::SingleLine)
+        && !child.contains(State::MultiLine)
+        && owner.is_some_and(|states| {
+            states.contains(State::Focused)
+                && states.contains(State::MultiLine)
+                && !states.contains(State::SingleLine)
+        })
+    {
+        LineMode::Preserve
+    } else {
+        LineMode::Single
+    }
+}
+
 pub(crate) struct EditableField<'a> {
     pub(crate) proxy: EditableTextProxy<'a>,
-    pub(crate) multiline: bool,
+    pub(crate) line_mode: LineMode,
     pub(crate) offsets: TextOffsets,
     pub(crate) asynchronous: bool,
     /// `SetTextContents` would reset the whole buffer, dropping formatting and
@@ -1105,6 +1124,22 @@ impl Atspi {
                 && !states.contains(State::SingleLine)
                 && interfaces.contains(Interface::EditableText)
                 && accessible.get_role().await.map_err(unavailable)? == Role::Text;
+        let line_mode = if multiline {
+            LineMode::Multi
+        } else {
+            let owner = if field.toolkit == Toolkit::Gecko && field.object != field.focus_owner {
+                Some(
+                    self.accessible(&field.focus_owner)
+                        .await?
+                        .get_state()
+                        .await
+                        .map_err(unavailable)?,
+                )
+            } else {
+                None
+            };
+            child_line_mode(field.toolkit, states, owner)
+        };
         let proxy = EditableTextProxy::builder(&self.bus)
             .destination(
                 field
@@ -1122,7 +1157,7 @@ impl Atspi {
             .map_err(unavailable)?;
         Ok(EditableField {
             proxy,
-            multiline,
+            line_mode,
             offsets,
             asynchronous: matches!(field.toolkit, Toolkit::Gecko | Toolkit::Rune),
             in_place: field.toolkit == Toolkit::Gtk && multiline,
@@ -1329,9 +1364,38 @@ pub(crate) fn unavailable<E>(_: E) -> PlatformError {
 #[cfg(test)]
 mod tests {
     use super::{
-        Toolkit, classify_toolkit, embedded_object_index, hinted_child_indices,
-        is_embedded_container_text,
+        LineMode, State, StateSet, Toolkit, child_line_mode, classify_toolkit,
+        embedded_object_index, hinted_child_indices, is_embedded_container_text,
     };
+
+    #[test]
+    fn only_a_gecko_child_of_a_multiline_owner_can_preserve_breaks() {
+        let child = State::Editable.into();
+        let multi = Some(StateSet::new(State::Focused | State::MultiLine));
+        assert_eq!(
+            child_line_mode(Toolkit::Gecko, child, multi),
+            LineMode::Preserve
+        );
+        assert_eq!(
+            child_line_mode(Toolkit::Gecko, State::SingleLine.into(), multi),
+            LineMode::Single
+        );
+        assert_eq!(
+            child_line_mode(Toolkit::Qt5, child, multi),
+            LineMode::Single
+        );
+        for owner in [
+            None,
+            Some(State::Focused.into()),
+            Some(StateSet::new(State::Focused | State::SingleLine)),
+            Some(State::MultiLine.into()),
+        ] {
+            assert_eq!(
+                child_line_mode(Toolkit::Gecko, child, owner),
+                LineMode::Single
+            );
+        }
+    }
 
     #[test]
     fn classify_toolkit_recognizes_qt5_and_qt6() {
