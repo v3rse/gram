@@ -144,31 +144,33 @@ AppImage and Nix packaging remain deferred. The host must load the fcitx5 C++ ad
 
 ## Retain a private macOS beta
 
-Routine CI discards the test image. [Retain macOS beta](../.github/workflows/release-macos.yml)
-keeps the release DMG that passes the mounted checks and [offline Practice](development.md#offline-fix-and-rewrite-on-macos).
-The app has an ad-hoc signature. The DMG is unsigned and unnotarized.
-Keep macOS protections enabled. A maintainer still needs to test the app on a Mac.
+A push of `vX.Y.Z` starts [Retain macOS beta](../.github/workflows/release-macos.yml).
+Use the [same unpublished draft as Linux](#release-procedure). Exactly one draft must match.
+The tag must point to a commit on canonical `main`. Review the tag and commit before approving
+the Mac `retain` job in the protected `release` environment. Keep the reviewer gate and the
+`v*` tag restriction. Never approve a branch for this job.
 
-Use the [same draft prerelease as Linux](#release-procedure).
+The Mac job needs five environment secrets. Only the signing step receives
+`MACOS_CERTIFICATE_P12_BASE64` and `MACOS_CERTIFICATE_PASSWORD`.
+Use a password-protected Developer ID Application archive with the private key and G2 chain.
+OpenSSL 3 repacks the AES-256 archive for macOS import in a private temporary directory.
+The job deletes the temporary keychain before notarization.
+Only the notarization step receives `APPLE_ID` and `APPLE_APP_SPECIFIC_PASSWORD`.
+Both steps receive `APPLE_TEAM_ID`. Keep credentials and certificate details out of logs and reports.
 
-With write access, find the draft ID in the authenticated release list.
-
-```sh
-gh api --paginate repos/v3rse/gram/releases --jq '.[] | select(.draft and .prerelease) | [.id, .name, .target_commitish, .tag_name]'
-```
-
-In Actions, select **Retain macOS beta** and run it on `main`. Enter
-`version` without `v`, the full reviewed `source_sha` at the tip of `main`,
-and the numeric `draft_id`. If `main` advances during the build, review the
-new commit before trying again. A push of `vX.Y.Z` starts the Mac workflow
-independently of Linux. The tag must point to a commit on `main`, and exactly
-one draft must match. Neither trigger creates a tag or publishes the draft.
+The job signs the app with hardened runtime. It uses secure timestamps for both the app and the disk image.
+Following [Apple's distribution procedure](https://developer.apple.com/documentation/xcode/packaging-mac-software-for-distribution),
+it submits the signed DMG to Apple and requires `Accepted`. It staples the ticket to the DMG and validates it.
+Gatekeeper must accept the image and the mounted app.
+The job runs [offline Practice and the bundle checks](development.md#offline-fix-and-rewrite-on-macos)
+on that read-only mount. It rechecks the source and stapled digest before upload.
+A failed step stops the job. A tag cannot fall back to ad-hoc signing.
 
 Keep the draft unpublished throughout the upload. The workflow checks the draft
 before each file and compares GitHub's SHA-256 digest with the local digest.
 It uploads the DMG last. If any file already exists or an upload fails,
-inspect the draft for partial files before retrying. The workflow never
-replaces files. It does not store the image in Actions artifacts.
+inspect the draft for partial files before retrying the original tag run.
+The workflow never replaces files, publishes the draft or stores the image in Actions artifacts.
 
 After a successful run, use the authenticated GitHub Releases page to download
 the DMG, its `.sha256` file and its `.provenance.json` file from the draft
@@ -179,12 +181,30 @@ image=gram-X.Y.Z-arm64.dmg
 cat "$image.provenance.json"
 shasum -a 256 -c "$image.sha256"
 hdiutil verify "$image"
+codesign --verify --strict "$image"
+xcrun stapler validate "$image"
+spctl --assess --type open --context context:primary-signature "$image"
 ```
 
-Compare the repository, commit, run ID and attempt with the successful Actions run.
-Make sure that the checksum matches the digest in the provenance file.
-Run `python3 -B scripts/fixtures/test-release-macos.py` to test the upload
-checks offline.
+Compare the repository, `refs/tags/vX.Y.Z`, commit, run ID and attempt with the successful Actions run.
+Make sure that the filename, version and checksum match the provenance file.
+Complete the [private Mac acceptance test](macos-acceptance.md#private-tester-disk-image-on-apple-silicon) before distribution.
+
+### Manual development image
+
+Routine CI discards its image. To retain an ad-hoc build without Apple credentials,
+use a separate unpublished prerelease titled `Gram X.Y.Z macOS development` targeting `main`.
+Leave the temporary `untagged-*` tag in place. Never publish this draft or use its files for a beta.
+
+```sh
+gh api --paginate repos/v3rse/gram/releases --jq '.[] | select(.draft and .prerelease) | [.id, .name, .target_commitish, .tag_name]'
+```
+
+In Actions, select **Retain macOS beta** and run it on `main`. Enter
+`version` without `v`, the full reviewed `source_sha` at the tip of `main`,
+and the numeric development `draft_id`. If `main` advances, review the new commit before retrying.
+This job uses no protected environment. Its unsigned DMG has no notarization ticket.
+The provenance ref is `refs/heads/main`.
 
 ## Install on click
 

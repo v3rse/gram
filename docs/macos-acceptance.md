@@ -153,7 +153,21 @@ Record the verdict separately. This fixture gives no evidence about signed-in ap
 
 ## Private tester disk image on Apple Silicon
 
-Use a Mac with macOS 14 or later and internet access. You do not need a paid Apple membership. Keep the image private.
+Use a Mac with macOS 14 or later and internet access. Keep the image private and leave Gatekeeper enabled.
+
+For a tagged beta, [check the downloaded DMG, ticket and provenance](updates.md#retain-a-private-macos-beta).
+Use the exact downloaded image on a clean test account. Keep its quarantine attribute.
+After copying the app to Applications, run these checks before opening it.
+
+```sh
+codesign --verify --deep --strict /Applications/gram.app
+spctl --assess --type execute /Applications/gram.app
+```
+
+Stop if either command fails or macOS blocks launch. Never bypass a warning.
+Record the version, run ID, digest and result without personal or certificate details.
+
+For a local development test only, build your own image. You do not need a paid Apple membership.
 
 1. Install the [build tools](development.md#macos-apple-silicon) and [rustup](https://rustup.rs/).
 2. [Clone the repository](../README.md#build-from-source) and read the [signing and trust rules](development.md#macos-dev-bundle-and-signing).
@@ -162,6 +176,8 @@ Use a Mac with macOS 14 or later and internet access. You do not need a paid App
 The script signs the Local-only app and prints the path to the unsigned
 `target/macos-dev/gram-<version>-arm64.dmg`. This is a local development
 build. It has no Developer ID signature or notarization for distribution.
+
+For either image, test installation and offline Fix.
 
 1. Quit any running copy of gram. Open the disk image in Finder.
 2. Copy `gram.app` from the image to Applications. Eject the image.

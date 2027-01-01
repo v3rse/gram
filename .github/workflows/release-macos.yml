@@ -12,7 +12,7 @@ on:
         required: true
         type: string
       draft_id:
-        description: Numeric ID of the existing beta draft
+        description: Numeric ID of the separate macOS development draft
         required: true
         type: string
   push:
@@ -25,11 +25,10 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  retain:
+  development:
     if: >-
       github.repository == 'v3rse/gram' &&
-      ((github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
-       (github.event_name == 'push' && !github.event.deleted && startsWith(github.ref, 'refs/tags/v')))
+      github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
     runs-on: macos-15
     timeout-minutes: 120
     # Keep the DMG on one runner. No actions, persisted credentials or artifact transfer.
@@ -41,7 +40,8 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha }}
       DRAFT_ID: ${{ inputs.draft_id }}
     steps:
-      - name: Check out only a commit on canonical main without credentials
+      - &checkout
+        name: Check out only a commit on canonical main without credentials
         run: |
           git init -q
           git remote add origin https://github.com/v3rse/gram.git
@@ -49,7 +49,8 @@ jobs:
           git merge-base --is-ancestor "$GITHUB_SHA" FETCH_HEAD
           git checkout --detach "$GITHUB_SHA"
           python3 -I scripts/release-macos.py check
-      - name: Install the pinned Rust toolchain
+      - &rust
+        name: Install the pinned Rust toolchain
         run: rustup toolchain install --no-self-update
       - name: Verify offline Practice and notices on the retained image
         run: |
@@ -57,5 +58,51 @@ jobs:
             --dmg-out "$RUNNER_TEMP/gram-$GRAM_EXPECTED_VERSION-arm64.dmg"
       - name: Recheck the source and attach the verified files to the existing draft
         env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/release-macos.py upload
+
+  check-tag:
+    if: >-
+      github.repository == 'v3rse/gram' && github.event_name == 'push' &&
+      !github.event.deleted && startsWith(github.ref, 'refs/tags/v')
+    runs-on: macos-15
+    steps:
+      - *checkout
+
+  retain:
+    needs: check-tag
+    environment: release
+    runs-on: macos-15
+    timeout-minutes: 120
+    permissions:
+      contents: write
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.0"
+    steps:
+      - *checkout
+      - *rust
+      - name: Stage the Local-only release without credentials
+        run: |
+          brew install openssl@3
+          test -x /opt/homebrew/opt/openssl@3/bin/openssl
+          scripts/mac-dev.sh --stage-release --out "$RUNNER_TEMP/gram-stage"
+      - name: Sign the app and disk image with Developer ID
+        env:
+          MACOS_CERTIFICATE_P12_BASE64: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: python3 -I scripts/sign-macos.py sign
+      - name: Notarize and staple the signed disk image
+        id: notarize
+        env:
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+        run: python3 -I scripts/sign-macos.py notarize
+      - name: Verify the final mounted app, offline Practice and notices
+        run: scripts/check-macos-assets.sh --release-image "$RUNNER_TEMP/gram-$GRAM_EXPECTED_VERSION-arm64.dmg"
+      - name: Recheck the tag and attach only the tested image and sidecars
+        env:
+          GRAM_STAPLED_SHA256: ${{ steps.notarize.outputs.sha256 }}
           GH_TOKEN: ${{ github.token }}
         run: python3 -I scripts/release-macos.py upload
