@@ -2319,6 +2319,40 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn missing_surrounding_text_restores_only_grams_own_selection() {
+        let text = "Teh dog\n\ni’ve been waiting.";
+        let end = text.chars().count();
+        for selected in [false, true] {
+            let mut fake = Fake::new(text, if selected { 3 } else { end });
+            fake.grouped = true;
+            {
+                let mut state = fake.state.lock().unwrap();
+                state.selection = selected.then_some(1..3);
+                state.surrounding_delay = usize::MAX;
+            }
+            let expected = fake_snapshot(&fake).await;
+            let start = Instant::now();
+            assert_eq!(
+                replace_one(&fake, &expected, 0..3, "The").await,
+                Err(PlatformError::Changed)
+            );
+            assert_eq!(start.elapsed(), SETTLE_BUDGET);
+            assert_eq!(fake.text(), text);
+            if selected {
+                assert!(fake.calls().is_empty());
+            } else {
+                assert_eq!(
+                    fake.calls(),
+                    ["select 1..3".into(), format!("select {end}..{end}")]
+                );
+            }
+            let state = fake.state.lock().unwrap();
+            assert_eq!(Some(state.caret), expected.caret);
+            assert_eq!(state.selection, expected.selection);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_pending_commit_rechecks_the_range_only_when_surrounding_text_advances() {
         for (delay, min_revision, change, sent, reads) in [
             (24, 2, None, true, 2),

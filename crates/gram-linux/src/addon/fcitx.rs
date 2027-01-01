@@ -899,6 +899,115 @@ async fn multi_block_rich_contenteditable_matches_active_paragraph_on_newline_bo
     assert_eq!(signal.body().deserialize::<String>().unwrap(), "were");
 }
 
+async fn cold_context(session: &Session) -> Context<'_> {
+    let context = Context::open(&session.app).await;
+    context
+        .proxy
+        .call::<_, _, ()>("SetCapability", &(SURROUNDING_TEXT,))
+        .await
+        .unwrap();
+    context
+}
+
+#[tokio::test]
+async fn the_first_selection_can_supply_the_first_surrounding_text() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let context = cold_context(&session).await;
+    let mut commits = context.proxy.receive_signal("CommitString").await.unwrap();
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    let token = addon.begin_write().await.unwrap();
+    let revision = addon.write_revision(token).await.unwrap();
+    let first = "Teh peoples jumps evertime their workin were they are staying.";
+
+    // Nothing to compare yet, even if the caller asks for the current revision.
+    assert!(
+        !try_commit(&addon, token, revision, first, 1..3, "he")
+            .await
+            .unwrap()
+    );
+    for (text, caret, anchor) in [("Ten", 3, 1), (first, 3, 3), (first, 4, 2)] {
+        context.show(SURROUNDING_TEXT, text, caret, anchor).await;
+        assert!(
+            !try_commit(&addon, token, revision + 1, first, 1..3, "he")
+                .await
+                .unwrap()
+        );
+    }
+    no_commit(&mut commits).await;
+
+    let draft = format!("{first}\n\ni’ve been thinging about christmas allday");
+    context.show(SURROUNDING_TEXT, &draft, 3, 1).await;
+    assert!(
+        try_commit(&addon, token, revision + 1, first, 1..3, "he")
+            .await
+            .unwrap()
+    );
+    let signal = commits.next().await.unwrap();
+    assert_eq!(signal.body().deserialize::<String>().unwrap(), "he");
+}
+
+#[tokio::test]
+async fn a_cold_deletion_needs_fresh_text_even_without_a_caret_move() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let context = cold_context(&session).await;
+    let mut deletions = context
+        .proxy
+        .receive_signal("DeleteSurroundingText")
+        .await
+        .unwrap();
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    let token = addon.begin_write().await.unwrap();
+    let revision = addon.write_revision(token).await.unwrap();
+    let delete = || try_commit(&addon, token, revision, "cats", 3..4, "");
+    assert!(!delete().await.unwrap());
+    context.show(SURROUNDING_TEXT, "cars", 4, 4).await;
+    assert!(!delete().await.unwrap());
+    context.show(SURROUNDING_TEXT, "cats", 3, 3).await;
+    assert!(!delete().await.unwrap());
+    no_commit(&mut deletions).await;
+    context.show(SURROUNDING_TEXT, "cats", 4, 4).await;
+    assert!(delete().await.unwrap());
+    let signal = deletions.next().await.unwrap();
+    assert_eq!(signal.body().deserialize::<(i32, u32)>().unwrap(), (-1, 1));
+}
+
+#[tokio::test]
+async fn typing_or_losing_focus_before_the_first_update_cancels_the_write() {
+    let Some(session) = session().await else {
+        return;
+    };
+    let addon = Addon::connect(&session.daemon).await.unwrap();
+    for typed in [true, false] {
+        let context = cold_context(&session).await;
+        let mut commits = context.proxy.receive_signal("CommitString").await.unwrap();
+        let token = addon.begin_write().await.unwrap();
+        if typed {
+            context.key('x').await;
+        } else {
+            context
+                .proxy
+                .call::<_, _, ()>("FocusOut", &())
+                .await
+                .unwrap();
+            context
+                .proxy
+                .call::<_, _, ()>("FocusIn", &())
+                .await
+                .unwrap();
+        }
+        context.show(SURROUNDING_TEXT, "teh", 3, 0).await;
+        assert_eq!(
+            try_commit(&addon, token, 1, "teh", 0..3, "the").await,
+            Err(PlatformError::Changed)
+        );
+        no_commit(&mut commits).await;
+    }
+}
+
 #[tokio::test]
 async fn text_with_no_surrounding_text_is_never_written() {
     let Some(session) = session().await else {

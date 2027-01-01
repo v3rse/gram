@@ -50,7 +50,15 @@ The deadline is an absolute `CLOCK_MONOTONIC` timestamp in microseconds. Zero me
 
 ### Writes
 
-`BeginWrite` binds a token to the focused context. It returns that token only when the caller owns `org.gram.Gram`, a context is focused, the context is not a password or sensitive field, the app is not composing, and the app has sent surrounding text. Composition means a client preedit or an input-panel preedit. Otherwise the token is zero and the reason is `unauthorized caller`, `no focused input context`, `sensitive input context`, `composing`, or `no surrounding text`.
+`BeginWrite` binds a token to the focused context for the owner of `org.gram.Gram`.
+It refuses password and sensitive fields and any client or input-panel preedit.
+The context must provide valid surrounding text or advertise the `SurroundingText` capability.
+On refusal the token is zero and the reason is `unauthorized caller`, `no focused input context`, `sensitive input context`, `composing`, or `no surrounding text`.
+
+Some editors send their first surrounding text only after a selection move.
+If the text is unavailable at `BeginWrite`, revision 1 cannot authorize an edit.
+`GuardedCommit` needs a later update from that same context, even for a deletion or a selection already in place.
+All text and selection checks still apply.
 
 `WriteRevision` returns the latest surrounding-text revision for that token. A key press in the context interrupts the write, except for repeats of the caught Undo press. Focus loss, another `BeginWrite`, a different caller, or loss of the daemon bus name also prevents use of the token. The add-on reports `write interrupted` or one of the context reasons above.
 

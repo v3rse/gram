@@ -253,6 +253,10 @@ only while the original field, text, write token and requested selection
 still match. It leaves newer input and selections alone. If the add-on
 could have sent the edit, gram does not move the selection back.
 
+An editor can advertise support for surrounding text before it sends any.
+In that case, the [add-on](addon-dbus.md#writes) tracks the focused context before gram selects the first correction.
+It cannot write until that context sends matching text and selection offsets.
+
 After gram moves the selection, the add-on needs a new revision of the
 surrounding text. If the first read still shows the old revision, gram checks
 focus and reads the revision once more before pausing. The new revision can
