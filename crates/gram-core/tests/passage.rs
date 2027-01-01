@@ -213,6 +213,65 @@ fn first_fix_keeps_paragraph_corrections_across_editor_line_endings() {
 }
 
 #[test]
+fn the_last_body_correction_matches_the_selected_passage_before_a_sign_off() {
+    let first = "Teh peoples jumps evertime their workin were they are staying.";
+    let body = format!("{first}\n\ni’ve been thinging about christmas allday");
+    let corrected = "The people jump every time they're working where they are staying.";
+    let expected = format!("{corrected}\n\nI’ve been thinking about Christmas all day.");
+    let check = |suffix: &str| {
+        let text = format!("{body}{suffix}");
+        let (_, answers) = run(&text, &[], |input| {
+            if input == first {
+                corrected.to_owned()
+            } else {
+                format!("{expected}{}", suffix.replace("\n\n\n", "\n\n"))
+            }
+        });
+        let edits = answers
+            .into_iter()
+            .flat_map(Result::unwrap)
+            .collect::<Vec<_>>();
+        assert_eq!(apply(&text, edits.clone()), format!("{expected}{suffix}"));
+        edits
+    };
+    let selected = check("");
+    assert_eq!(selected.len(), 8);
+    assert_eq!(
+        selected.last(),
+        Some(&Correction::new(body.len() - 6..body.len(), "all day."))
+    );
+    for suffix in ["\n\nBest, Team", "\n\n\nBest, Team"] {
+        assert_eq!(check(suffix), selected);
+    }
+}
+
+#[test]
+fn shorter_blank_lines_in_a_reply_leave_the_original_gap_and_name_alone() {
+    let body = "We will leave tommorow";
+    for newline in ["\n", "\r\n"] {
+        let suffix = format!("{}Regards,{newline}Maya", newline.repeat(3));
+        let text = format!("{body}{suffix}");
+        let reply = "We will leave tomorrow.\n\nRegards,\nMaya";
+        let (_, answers) = run(&text, &[], |_| reply.into());
+        let edits = answers
+            .into_iter()
+            .flat_map(Result::unwrap)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            edits,
+            [Correction::new(
+                "We will leave ".len()..body.len(),
+                "tomorrow."
+            )]
+        );
+        let clean = format!("We will leave tomorrow.{suffix}");
+        assert_eq!(apply(&text, edits), clean);
+        assert_eq!(fixed(&clean, &[], |_| reply.into()), clean);
+        assert_eq!(fixed(&text, &["tommorow"], |_| reply.into()), text);
+    }
+}
+
+#[test]
 fn an_invisible_blank_paragraph_keeps_the_next_capital_and_its_original_offsets() {
     let first = "The rain stopped.";
     for gap in [

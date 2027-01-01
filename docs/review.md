@@ -17,6 +17,11 @@ Start Review with the [Review shortcut](config.md#shortcuts-hotkeys) or run `gra
 
 ## Selection and Protected text
 
+When the model reduces several blank lines to one, Fix and Review keep the original gap.
+The last word before a signature can still get its own Correction.
+This applies to repeated line feeds or repeated CRLF pairs.
+If the model also changes indentation or removes the gap, gram skips the combined change.
+
 When a selection cuts through a word or Protected text, Fix and Review skip edits to the fragment. For example, selecting the end of a link and the words after it still lets you fix a typo in those words. Select the whole word to check its spelling.
 
 Fix and Review preserve recognized paths, shell assignments such as `PATH=/opt/teh/bin`, and shell command lines that start with a `$` prompt. Put a bare command such as `cargo check` in backticks to mark it as code in prose.

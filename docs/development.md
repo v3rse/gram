@@ -115,6 +115,10 @@ rm -rf "$scratch"
 
 The Linux installer tests cover an interrupted switch, a retry with the same bundle, and service restart failures. They use temporary homes and a fake systemd command. See the [installer restart behavior](updates.md#installing-over-a-running-gram).
 
+Run `cargo test --locked -p gram-core --test passage --test llm_correction` in the same isolated block for the blank-line regressions.
+They compare all eight Corrections in a selected passage with the same passage before a signature.
+They also cover protected names and byte ranges after a blank line.
+
 For the Review Undo regression tests, use `cargo test --locked -p gram-core --test review review_undo_` in the isolated block above.
 The fake editor refuses replacements across paragraph breaks and embedded objects.
 The tests cover skipped steps, length changes, focus changes, newer typing and interrupted batches without a model or desktop.
