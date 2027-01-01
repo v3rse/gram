@@ -344,7 +344,7 @@ private:
         fcitx::ICUUID target;
         uint64_t token;
         uint64_t revision;
-        uint64_t lastCommitRevision = 0;
+        uint64_t consumedRevision;
     };
 
     std::string version() { return GRAM_ADDON_VERSION; }
@@ -482,10 +482,13 @@ private:
         if (!context) {
             return {0, reason};
         }
-        if (!context->surroundingText().isValid()) {
+        const bool ready = context->surroundingText().isValid();
+        if (!ready && !(context->capabilityFlags() & fcitx::CapabilityFlag::SurroundingText)) {
             return {0, "no surrounding text"};
         }
-        write_ = Write{owner, context->uuid(), ++nextWrite_, 1};
+        // Some editors first send surrounding text when gram selects the edit.
+        // Bind the context now, but skip revision 1 if it has no text to check.
+        write_ = Write{owner, context->uuid(), ++nextWrite_, 1, ready ? 0u : 1u};
         return {write_->token, ""};
     }
 
@@ -531,11 +534,11 @@ private:
         const auto &surrounding = context->surroundingText();
         const bool deletion = replacement.empty();
         if (!surrounding.isValid() || write_->revision < revision ||
-            write_->revision <= write_->lastCommitRevision ||
+            write_->revision <= write_->consumedRevision ||
             !matches(surrounding, count, start, from, to, expected, deletion)) {
             return {false, "surrounding text pending"};
         }
-        write_->lastCommitRevision = write_->revision;
+        write_->consumedRevision = write_->revision;
         if (deletion) {
             // Wayland text-input ignores an empty commit. With a collapsed
             // selection at the end of the range, delete in one request.

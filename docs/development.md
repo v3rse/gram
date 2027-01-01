@@ -323,6 +323,9 @@ cmake --build target/addon
 
 This produces `target/addon/libgramaddon.so` and a local `target/addon/gram.conf` descriptor. See [`docs/addon-dbus.md`](addon-dbus.md) for the D-Bus protocol and add-on versioning (`addon/VERSION`).
 
+Run `cargo test --locked -p gram-linux --lib addon::fcitx` with the [isolated test environment](#fast-local-checks-matches-ci-checks-job).
+The tests use a private fcitx5 process. They cover the first surrounding text update, guarded commits and cancellation before that update.
+
 ### Tester builds
 
 Linux and macOS default to the [`local-only` feature](architecture.md#build-and-settings-boundaries).

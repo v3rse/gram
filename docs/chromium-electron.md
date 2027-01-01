@@ -83,6 +83,9 @@ Same-user tampering with gram's own recovery files is outside the threat model: 
 
 ### First Fix after launch
 
+Some editors send the input method their first surrounding text only when gram selects a correction.
+Gram can start that selection on the first Fix. If the editor never confirms the text and selection, gram sends no edit.
+
 Some Chromium and Electron windows report their active state only after an accessibility client registers for events.
 With **Only when asked**, gram waits for your request.
 For a recognized window, gram briefly registers for active state changes if your saved desktop accessibility setting is on.
