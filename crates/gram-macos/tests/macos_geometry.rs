@@ -39,23 +39,23 @@ mod macos {
     };
     use gram_macos::MacPlatform;
     use objc2::MainThreadMarker;
-    use objc2_app_kit::NSApplication;
+    use objc2_app_kit::{NSApplication, NSWorkspace};
     use objc2_core_foundation::{CFRunLoop, kCFRunLoopDefaultMode};
 
     use crate::fixture::{build_ax_fixture, spawn_fixture_with, wait_for_fixture_focus};
 
-    /// Turn the main run loop until `receiver` has a value, so main-queue work can run.
-    fn wait_on_main<T>(receiver: &mpsc::Receiver<T>, limit: Duration) -> Option<T> {
+    /// Service AppKit events while waiting for a fixture switch or a worker reply.
+    fn wait_on_main<T>(limit: Duration, mut poll: impl FnMut() -> Option<T>) -> Option<T> {
         let deadline = Instant::now() + limit;
         while Instant::now() < deadline {
-            if let Ok(value) = receiver.try_recv() {
+            if let Some(value) = poll() {
                 return Some(value);
             }
             // SAFETY: `kCFRunLoopDefaultMode` is an immutable framework constant.
             let mode = unsafe { kCFRunLoopDefaultMode };
             CFRunLoop::run_in_mode(mode, 0.02, true);
         }
-        receiver.try_recv().ok()
+        poll()
     }
 
     fn inside(inner: ScreenRect, outer: ScreenRect) -> bool {
@@ -72,13 +72,26 @@ mod macos {
                 bin,
                 &["--field", "review", "--text", text, "--select", &selection],
             );
-            let focus = wait_for_fixture_focus(platform, true).expect("Review editor focus");
-            let field = focus.field.expect("focused NSTextView");
-            let pid = ready
+            let pid: i32 = ready
                 .split_whitespace()
                 .find_map(|s| s.strip_prefix("pid="))
+                .unwrap()
+                .parse()
                 .unwrap();
-            assert!(field.id.0.starts_with(&format!("ax:{pid}:")));
+            // The previous and current editors have the same app name. Let
+            // NSWorkspace process activation before asking AX for the new field.
+            let workspace = NSWorkspace::sharedWorkspace();
+            let field = wait_on_main(Duration::from_secs(5), || {
+                if workspace.frontmostApplication()?.processIdentifier() != pid {
+                    return None;
+                }
+                let focus = block_on(platform.focus()).ok()??;
+                focus.field.filter(|field| {
+                    focus.app.id == "ax_fixture" && field.id.0.starts_with(&format!("ax:{pid}:"))
+                })
+            })
+            .expect("focused Review fixture process and NSTextView");
+            assert!(!field.is_password);
             let (geometry, placement) =
                 block_on(platform.locate_surface(&field.id)).expect("locate the Review editor");
             let window = geometry.window;
@@ -187,7 +200,7 @@ mod macos {
             thread::spawn(move || {
                 let _ = sender.send(block_on(worker.notice_anchor()));
             });
-            let (window, area) = wait_on_main(&receiver, Duration::from_secs(5))
+            let (window, area) = wait_on_main(Duration::from_secs(5), || receiver.try_recv().ok())
                 .expect("notice anchor answers")
                 .expect("notice anchor");
             println!(
