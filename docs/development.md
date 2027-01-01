@@ -195,6 +195,9 @@ All desktop cases must report that the run lacks authorization. CI discards the 
 This check does not score model accuracy or exercise the desktop.
 
 The portable Review tests compare the same short control before and after the long Review. They cover refusal, exact edits and Undo.
+On macOS, `macos_geometry` also asks the adapter to locate two fresh AppKit editors with the same inputs.
+The test logs window-relative rectangles for the visible field, caret, final character and proposed card.
+See the [Mac checklist](macos-acceptance.md#isolated-appkit-verification) for the limits of this check.
 
 The required `macos` job runs the workspace tests and checks signed bundles on Apple Silicon.
 It tests offline Practice in a temporary directory. Both disk images stay on the runner.
