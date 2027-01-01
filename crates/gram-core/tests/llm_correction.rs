@@ -380,6 +380,78 @@ fn preserves_line_breaks_paragraphs_and_crlf() {
 }
 
 #[test]
+fn blank_lines_keep_the_original_offsets_and_protection_on_both_sides() {
+    let original = "Café closes tommorow\n\n\nWe can recieve it.\n\n\nRegards,\nMaya";
+    let reply = "Café closes tomorrow.\n\nWe can receive it.\n\nRegards,\nMary";
+    let edits = diff_llm_corrections(original, reply, &HashSet::new()).unwrap();
+    let first = original.find("tommorow").unwrap();
+    let second = original.find("recieve").unwrap();
+    assert_eq!(
+        edits,
+        [
+            Correction::new(first..first + 8, "tomorrow."),
+            Correction::new(second..second + 7, "receive")
+        ]
+    );
+    assert_eq!(
+        apply(original, &edits),
+        "Café closes tomorrow.\n\n\nWe can receive it.\n\n\nRegards,\nMaya"
+    );
+}
+
+#[test]
+fn a_blank_line_cannot_match_a_moved_word_or_a_different_boundary() {
+    for (before, after) in [
+        ("\n\n\n", " "),
+        ("\n\n\n", "\n"),
+        ("\n", "\n\n"),
+        ("\n\n\n  ", "\n\n"),
+        ("\n\t\n", "\n\n"),
+        ("\n\n\n", "\r\n\r\n"),
+    ] {
+        let text = format!("We leave tommorow{before}Regards,");
+        let answer = format!("We leave tomorrow.{after}Regards,");
+        let edits = diff_llm_corrections(&text, &answer, &HashSet::new()).unwrap();
+        assert!(edits.is_empty(), "{before:?} to {after:?}: {edits:?}");
+        let clean = text.replace("tommorow", "tomorrow.");
+        let edits = diff_llm_corrections(&clean, &answer, &HashSet::new()).unwrap();
+        assert!(edits.is_empty(), "{before:?} to {after:?}: {edits:?}");
+    }
+    let edits = diff_llm_corrections(
+        "see you\n\n\ntomorrow",
+        "see\n\nyou tomorrow",
+        &HashSet::new(),
+    )
+    .unwrap();
+    assert!(edits.is_empty());
+}
+
+#[test]
+fn shared_line_breaks_do_not_hide_an_indentation_change() {
+    for (original, answer) in [
+        (
+            "Please recieve\n\t\nteh letter",
+            "Please receive\n\nthe letter",
+        ),
+        (
+            "Please check\n\ttommorow afternoon",
+            "Please check\ntomorrow afternoon",
+        ),
+        (
+            "Please check tommorow \nafter lunch",
+            "Please check tomorrow\nafter lunch",
+        ),
+    ] {
+        let edits = diff_llm_corrections(original, answer, &HashSet::new()).unwrap();
+        assert!(edits.is_empty(), "{original:?}: {edits:?}");
+    }
+    let text = "Please check  tommorow afternoon";
+    let answer = "Please check tomorrow afternoon";
+    let edits = diff_llm_corrections(text, answer, &HashSet::new()).unwrap();
+    assert_eq!(apply(text, &edits), answer);
+}
+
+#[test]
 fn blocks_injected_numbers_domains_and_markdown_syntax() {
     let dict = HashSet::new();
     let cases = [

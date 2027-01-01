@@ -253,17 +253,11 @@ pub fn diff_llm_corrections(
         }
     }
 
-    let orig_strs: Vec<&str> = orig_tokens.iter().map(|t| t.text).collect();
-    let corr_strs: Vec<&str> = corr_tokens.iter().map(|t| t.text).collect();
-
-    let ops =
-        myers_diff(&orig_strs, &corr_strs, MAX_DIFF_OPS).ok_or(CorrectionError::InvalidOutput)?;
+    let ops = token_diff(&orig_tokens, &corr_tokens)?;
     // Put back the writer's own forms, then diff again. The checks below see only what is left.
     let cleaned = writer_forms::keep_writer_forms(original, &orig_tokens, &corr_tokens, &ops);
     let corr_tokens = tokenize(&cleaned);
-    let corr_strs: Vec<&str> = corr_tokens.iter().map(|t| t.text).collect();
-    let ops =
-        myers_diff(&orig_strs, &corr_strs, MAX_DIFF_OPS).ok_or(CorrectionError::InvalidOutput)?;
+    let ops = token_diff(&orig_tokens, &corr_tokens)?;
 
     let first_word_range = orig_tokens
         .iter()
@@ -578,9 +572,12 @@ fn checked_edit(
 }
 
 fn changes_line_breaks(original: &str, replacement: &str) -> bool {
-    !original
-        .matches(LINE_BREAKS)
-        .eq(replacement.matches(LINE_BREAKS))
+    // Inside a multi-word edit, keep each break and the indentation after it.
+    fn breaks(text: &str) -> impl Iterator<Item = &str> {
+        text.split(|c: char| !c.is_whitespace())
+            .filter_map(|gap| gap.find(LINE_BREAKS).map(|start| &gap[start..]))
+    }
+    !breaks(original).eq(breaks(replacement))
 }
 
 /// Allow edits outside `ProtectedText::all`, plus single-word replacements on non-signature
@@ -929,6 +926,16 @@ fn trim_shared_outer_whitespace(
     mut range: Range<usize>,
     replacement: &str,
 ) -> Option<(Range<usize>, String)> {
+    // Trimming a shared line feed can leave just the indentation beside a
+    // word. Refuse a changed gap at either edge before losing that context.
+    fn line_edges(text: &str) -> [Option<&str>; 2] {
+        let start = &text[..text.len() - text.trim_start().len()];
+        let end = &text[text.trim_end().len()..];
+        [start, end].map(|gap| gap.contains(LINE_BREAKS).then_some(gap))
+    }
+    if line_edges(original.get(range.clone())?) != line_edges(replacement) {
+        return None;
+    }
     let mut repl = replacement;
     loop {
         let orig_slice = original.get(range.clone())?;
@@ -967,6 +974,25 @@ struct Token<'a> {
     range: Range<usize>,
     text: &'a str,
     is_word: bool,
+}
+
+fn token_diff(
+    original: &[Token<'_>],
+    answer: &[Token<'_>],
+) -> Result<Vec<DiffOp>, CorrectionError> {
+    // A model can shorten a run of blank lines before a sign-off. Match that
+    // gap so the preceding word gets its own edit. Keep the original token
+    // and offsets. Never match an added break or a change to indentation.
+    myers_diff_by(original, answer, MAX_DIFF_OPS, |old, new| {
+        old.text == new.text
+            || (new.text == "\n\n"
+                && old.text.starts_with("\n\n")
+                && old.text.trim_start_matches('\n').is_empty())
+            || (new.text == "\r\n\r\n"
+                && old.text.starts_with("\r\n\r\n")
+                && old.text.trim_start_matches("\r\n").is_empty())
+    })
+    .ok_or(CorrectionError::InvalidOutput)
 }
 
 /// Lossless UTF-8 tokenization: runs of word chars (letters/digits/apostrophes), runs of
@@ -1039,6 +1065,15 @@ enum DiffOp {
 /// Bounded Myers O((N+M) * D) shortest edit script over tokens or characters.
 /// Returns `None` if more than `max_d` edit operations are required.
 fn myers_diff<T: Eq>(a: &[T], b: &[T], max_d: usize) -> Option<Vec<DiffOp>> {
+    myers_diff_by(a, b, max_d, T::eq)
+}
+
+fn myers_diff_by<T>(
+    a: &[T],
+    b: &[T],
+    max_d: usize,
+    matches: impl Fn(&T, &T) -> bool,
+) -> Option<Vec<DiffOp>> {
     let n = a.len();
     let m = b.len();
     let limit = max_d.min(n + m);
@@ -1059,7 +1094,7 @@ fn myers_diff<T: Eq>(a: &[T], b: &[T], max_d: usize) -> Option<Vec<DiffOp>> {
                 v[idx - 1] + 1
             };
             let mut y = (x as isize - k) as usize;
-            while x < n && y < m && a[x] == b[y] {
+            while x < n && y < m && matches(&a[x], &b[y]) {
                 x += 1;
                 y += 1;
             }
