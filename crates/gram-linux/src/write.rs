@@ -1568,4 +1568,55 @@ mod tests {
         assert_eq!(result, Err(PlatformError::Changed));
         assert!(field.text().ends_with('!'), "the user's text stays");
     }
+
+    #[tokio::test]
+    async fn gecko_rewrites_only_the_selected_paragraphs_and_undo_restores_the_draft() {
+        let passage = "Teh peoples jumps evertime their workin were they are staying.\n\n\
+                       i’ve been thinging about christmas allday";
+        let preview = "The people jump every time they’re working where they’re staying.\n\n\
+                       I’ve been thinking about Christmas all day.";
+        let prefix = "Keep teh draft. ";
+        let suffix = " Keep teh ending.";
+        let draft = format!("{prefix}{passage}{suffix}");
+        let field = Fake::gecko(&draft);
+        let start = prefix.encode_utf16().count() as i32;
+        let end = start + passage.encode_utf16().count() as i32;
+        field.selected(end, Some((start, end)));
+        let original = field.snapshot_now();
+
+        let edit = Correction::new(word(&draft, passage), preview);
+        let applied = replace_batch(&field, &original, ReplaceGuard::Snapshot, &[edit]).await;
+        assert_eq!(applied, Ok(ReplaceOutcome::complete(1)));
+        assert_eq!(field.calls(), ["snapshot", "set_text", "set_selection"]);
+        let accepted = field.snapshot_now();
+        assert_eq!(accepted.text, format!("{prefix}{preview}{suffix}"));
+        let range = word(&accepted.text, preview);
+        assert_eq!(accepted.selection, Some(range.clone()));
+        assert_eq!(
+            accepted.caret,
+            Some(start as usize + preview.encode_utf16().count())
+        );
+
+        let undo = Correction::new(range, passage);
+        let restored = replace_batch(&field, &accepted, ReplaceGuard::TextOnly, &[undo]).await;
+        assert_eq!(restored, Ok(ReplaceOutcome::complete(1)));
+        assert!(field.snapshot_now() == original);
+    }
+
+    #[tokio::test]
+    async fn gecko_refuses_a_rewrite_if_only_the_selection_start_moved() {
+        let text = "one\n\ntwo";
+        let field = Fake::gecko(text);
+        field.selected(8, Some((0, 8)));
+        let original = field.snapshot_now();
+        let edit = Correction::new(0..text.len(), "One\n\nTwo.");
+        field.selected(8, Some((1, 8)));
+        let moved = field.snapshot_now();
+
+        let result = replace_batch(&field, &original, ReplaceGuard::Snapshot, &[edit]).await;
+
+        assert_eq!(result, Err(PlatformError::Changed));
+        assert_eq!(field.calls(), ["snapshot"]);
+        assert!(field.snapshot_now() == moved);
+    }
 }
